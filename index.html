@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>縦書き家系図エディタ</title>
+  <style>
+    :root {
+      --bg: #f6f3ee;
+      --panel: #ffffff;
+      --ink: #222;
+      --accent: #8b0000;
+      --line: #333;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
+      background: var(--bg);
+      color: var(--ink);
+      height: 100vh;
+      display: grid;
+      grid-template-columns: 320px 1fr;
+    }
+    .panel {
+      background: var(--panel);
+      border-right: 1px solid #d9d2c7;
+      padding: 16px;
+      overflow: auto;
+    }
+    h1 { font-size: 1.1rem; margin: 0 0 12px; }
+    .hint { font-size: 0.85rem; color: #555; line-height: 1.6; }
+    label { display: block; margin-top: 8px; font-size: 0.9rem; }
+    input, select, button {
+      width: 100%;
+      margin-top: 4px;
+      padding: 8px;
+      font-size: 0.95rem;
+      border: 1px solid #c9c2b7;
+      border-radius: 6px;
+      background: #fff;
+    }
+    button { cursor: pointer; }
+    .btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      margin-top: 10px;
+    }
+    .btn-secondary { background: #555; color: #fff; border: none; }
+    .stage-wrap { position: relative; overflow: auto; }
+    #stage {
+      width: 2400px;
+      height: 1600px;
+      position: relative;
+      background:
+        linear-gradient(90deg, rgba(0,0,0,0.04) 1px, transparent 1px) 0 0 / 24px 24px,
+        linear-gradient(0deg, rgba(0,0,0,0.04) 1px, transparent 1px) 0 0 / 24px 24px,
+        #faf9f6;
+    }
+    #links {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .person {
+      position: absolute;
+      width: 54px;
+      min-height: 120px;
+      border: 1px solid #333;
+      border-radius: 6px;
+      background: #fff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.12);
+      padding: 8px 6px;
+      writing-mode: vertical-rl;
+      text-orientation: upright;
+      letter-spacing: 0.15em;
+      user-select: none;
+      cursor: grab;
+    }
+    .person.selected { outline: 3px solid #b49a6c; }
+    .small { font-size: 0.8rem; color: #666; margin-top: 10px; }
+    ul { margin: 8px 0 0; padding-left: 16px; }
+  </style>
+</head>
+<body>
+  <aside class="panel">
+    <h1>歴史人物向け 家系図エディタ</h1>
+    <p class="hint">日本の偉人を想定した縦書きプレートを、ドラッグで自由配置できます。親子関係を追加すると、見やすい線でつながります。</p>
+
+    <label>人物名（縦書き）
+      <input id="nameInput" type="text" placeholder="例：織田信長" />
+    </label>
+    <button id="addBtn" class="btn">人物を追加</button>
+
+    <hr />
+    <label>親
+      <select id="parentSelect"></select>
+    </label>
+    <label>子
+      <select id="childSelect"></select>
+    </label>
+    <button id="linkBtn" class="btn-secondary">親子関係を追加</button>
+
+    <button id="deleteBtn" style="margin-top:10px;">選択中の人物を削除</button>
+
+    <p class="small">操作方法:</p>
+    <ul class="small">
+      <li>人物プレートをドラッグして自由移動</li>
+      <li>プレートをクリックで選択</li>
+      <li>親子関係は左のセレクトから追加</li>
+    </ul>
+  </aside>
+
+  <main class="stage-wrap">
+    <div id="stage">
+      <svg id="links"></svg>
+    </div>
+  </main>
+
+<script>
+  const stage = document.getElementById('stage');
+  const linksSvg = document.getElementById('links');
+  const nameInput = document.getElementById('nameInput');
+  const addBtn = document.getElementById('addBtn');
+  const parentSelect = document.getElementById('parentSelect');
+  const childSelect = document.getElementById('childSelect');
+  const linkBtn = document.getElementById('linkBtn');
+  const deleteBtn = document.getElementById('deleteBtn');
+
+  let people = [];
+  let edges = [];
+  let selectedId = null;
+  let seq = 1;
+
+  function createOption(select, person) {
+    const opt = document.createElement('option');
+    opt.value = person.id;
+    opt.textContent = person.name;
+    select.appendChild(opt);
+  }
+
+  function refreshSelectors() {
+    parentSelect.innerHTML = '';
+    childSelect.innerHTML = '';
+    people.forEach(p => {
+      createOption(parentSelect, p);
+      createOption(childSelect, p);
+    });
+  }
+
+  function centerOf(personEl) {
+    return {
+      x: personEl.offsetLeft + personEl.offsetWidth / 2,
+      y: personEl.offsetTop + personEl.offsetHeight / 2,
+    };
+  }
+
+  function drawLinks() {
+    linksSvg.innerHTML = '';
+    linksSvg.setAttribute('width', stage.clientWidth);
+    linksSvg.setAttribute('height', stage.clientHeight);
+
+    edges.forEach(({ parentId, childId }) => {
+      const pEl = document.getElementById(parentId);
+      const cEl = document.getElementById(childId);
+      if (!pEl || !cEl) return;
+
+      const p = centerOf(pEl);
+      const c = centerOf(cEl);
+
+      const midY = (p.y + c.y) / 2;
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', `M ${p.x} ${p.y} L ${p.x} ${midY} L ${c.x} ${midY} L ${c.x} ${c.y}`);
+      path.setAttribute('stroke', '#333');
+      path.setAttribute('stroke-width', '2');
+      path.setAttribute('fill', 'none');
+      linksSvg.appendChild(path);
+    });
+  }
+
+  function selectPerson(id) {
+    selectedId = id;
+    document.querySelectorAll('.person').forEach(el => el.classList.toggle('selected', el.id === id));
+  }
+
+  function makeDraggable(el) {
+    let startX = 0, startY = 0;
+    let initialLeft = 0, initialTop = 0;
+
+    const onMove = (e) => {
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      el.style.left = `${Math.max(0, initialLeft + dx)}px`;
+      el.style.top = `${Math.max(0, initialTop + dy)}px`;
+      drawLinks();
+    };
+
+    const onUp = () => {
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      el.style.cursor = 'grab';
+    };
+
+    el.addEventListener('pointerdown', (e) => {
+      startX = e.clientX;
+      startY = e.clientY;
+      initialLeft = el.offsetLeft;
+      initialTop = el.offsetTop;
+      el.style.cursor = 'grabbing';
+      el.setPointerCapture(e.pointerId);
+      selectPerson(el.id);
+      document.addEventListener('pointermove', onMove);
+      document.addEventListener('pointerup', onUp);
+    });
+
+    el.addEventListener('click', () => selectPerson(el.id));
+  }
+
+  function addPerson(name, x = 120 + Math.random() * 400, y = 120 + Math.random() * 300) {
+    const id = `p${seq++}`;
+    const person = { id, name };
+    people.push(person);
+
+    const el = document.createElement('div');
+    el.className = 'person';
+    el.id = id;
+    el.textContent = name;
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    stage.appendChild(el);
+    makeDraggable(el);
+
+    refreshSelectors();
+    drawLinks();
+  }
+
+  addBtn.addEventListener('click', () => {
+    const name = nameInput.value.trim();
+    if (!name) return;
+    addPerson(name);
+    nameInput.value = '';
+  });
+
+  linkBtn.addEventListener('click', () => {
+    const parentId = parentSelect.value;
+    const childId = childSelect.value;
+    if (!parentId || !childId || parentId === childId) return;
+    if (edges.some(e => e.parentId === parentId && e.childId === childId)) return;
+
+    edges.push({ parentId, childId });
+    drawLinks();
+  });
+
+  deleteBtn.addEventListener('click', () => {
+    if (!selectedId) return;
+    people = people.filter(p => p.id !== selectedId);
+    edges = edges.filter(e => e.parentId !== selectedId && e.childId !== selectedId);
+    const target = document.getElementById(selectedId);
+    if (target) target.remove();
+    selectedId = null;
+    refreshSelectors();
+    drawLinks();
+  });
+
+  // 初期データ（例: 戦国武将）
+  addPerson('平清盛', 160, 120);
+  addPerson('平重盛', 280, 370);
+  addPerson('平維盛', 420, 620);
+  edges.push({ parentId: 'p1', childId: 'p2' }, { parentId: 'p2', childId: 'p3' });
+  refreshSelectors();
+  drawLinks();
+</script>
+</body>
+</html>
